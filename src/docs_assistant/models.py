@@ -7,9 +7,29 @@
 import enum
 import uuid
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import CHAR, CheckConstraint, DateTime, Enum, Integer, MetaData, Text, func
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    CHAR,
+    CheckConstraint,
+    Computed,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+# Размерность multilingual-e5-large. Совпадает с Settings.embedding_dim и миграцией 0002:
+# смена модели эмбеддингов = новая миграция и полная переиндексация.
+EMBEDDING_DIM = 1024
 
 # Явные имена ограничений и индексов: иначе Postgres придумает свои,
 # и последующие миграции (drop/alter constraint) будет сложно написать.
@@ -59,3 +79,48 @@ class Document(Base):
 
     def __repr__(self) -> str:
         return f"Document({self.external_id!r}, lang={self.lang!r}, v{self.version}, {self.status})"
+
+
+class DocumentChunk(Base):
+    """Чанк документа: текст с крошками, эмбеддинг и tsvector для полнотекстового поиска.
+
+    Хранятся чанки только текущей версии документа: старые удаляются в той же транзакции,
+    в которой вставляются новые.
+    """
+
+    __tablename__ = "chunks"
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id", "document_version", "chunk_index", name="uq_chunks_position"
+        ),
+        # HNSW — приближённый поиск ближайших соседей: граф вместо полного перебора 10 тыс.
+        # векторов. vector_cosine_ops — потому что поиск идёт оператором <=> (косинус).
+        Index(
+            "ix_chunks_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+        Index("ix_chunks_tsv", "tsv", postgresql_using="gin"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), index=True
+    )
+    document_version: Mapped[int] = mapped_column(Integer)
+    chunk_index: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    # section_path, article_number, lang — см. chunking.Chunk.metadata()
+    metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB)
+    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM))
+    # Конфигурация 'simple' — без стемминга и стоп-слов: русский стеммер искажает казахские
+    # слова, а казахской конфигурации в Postgres нет. Цена: «отпуск» и «отпуска» — разные слова.
+    tsv: Mapped[str] = mapped_column(
+        TSVECTOR, Computed("to_tsvector('simple', text)", persisted=True)
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"DocumentChunk(doc={self.document_id}, v{self.document_version}, #{self.chunk_index})"
+        )

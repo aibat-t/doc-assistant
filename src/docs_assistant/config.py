@@ -1,5 +1,6 @@
 """Настройки приложения. Все значения читаются из переменных окружения или файла .env."""
 
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -41,6 +42,8 @@ class Settings(BaseSettings):
     embedding_model: str = "intfloat/multilingual-e5-large"
     embedding_dim: int = 1024
     embedding_batch_size: int = 32
+    # Кэш моделей Hugging Face (~2 ГБ e5-large + токенизатор). Не задан — ~/.cache/huggingface
+    hf_home: Path | None = None
 
     # Чанкинг и поиск
     # Токены e5 на весь чанк вместе с крошками. Окно модели — 512, запас — на «passage: »
@@ -57,4 +60,9 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    settings = Settings()
+    # pydantic-settings читает .env, но не выгружает его в окружение процесса, а библиотеки
+    # Hugging Face смотрят именно в os.environ. Явно заданная переменная окружения важнее.
+    if settings.hf_home is not None:
+        os.environ.setdefault("HF_HOME", str(settings.hf_home))
+    return settings

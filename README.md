@@ -2,7 +2,7 @@
 
 Ассистент, который отвечает на вопросы по законодательству Республики Казахстан со ссылками на конкретные статьи. Поиск гибридный (pgvector + BM25 + reranker), качество подтверждено цифрами evals. Асинхронная индексация через RabbitMQ и стриминг ответа — следующий уровень после MVP.
 
-> Статус: MVP, этапы 0–2 готовы (38 документов → 6 431 статья → 10 826 чанков), дальше этап 3 — индексация и поиск. Метрики качества появятся после этапа 5. План — [docs/PLAN.md](docs/PLAN.md).
+> Статус: MVP, этапы 0–3 готовы: парсинг и чанкинг корпуса (38 документов → 6 431 статья → 10 826 чанков), индексация в pgvector и поиск (векторный + полнотекстовый). Пока проиндексирован только Трудовой кодекс (ru + kk, 644 чанка). Дальше этап 4 — `/ask` с цитатами. Метрики качества появятся после этапа 5. План — [docs/PLAN.md](docs/PLAN.md).
 
 ## Быстрый старт
 
@@ -14,7 +14,8 @@ uv sync                              # зависимости
 docker compose up -d --wait          # Postgres + pgvector, RabbitMQ, Redis
 uv run alembic upgrade head          # схема БД
 uv run docs-assistant fetch          # скачать документы из data/sources.yaml в data/raw
-uv run docs-assistant register       # зарегистрировать их в таблице documents
+uv sync --extra ml                   # torch + sentence-transformers для эмбеддингов
+uv run docs-assistant index --only K1500000414   # Трудовой кодекс: ~8 мин на CPU, модель ~2 ГБ скачается
 uv run docs-assistant api --reload   # API на http://localhost:8000
 ```
 
@@ -36,12 +37,14 @@ curl.exe localhost:8000/health/ready
 | `uv run alembic revision --autogenerate -m "..."` | Черновик новой миграции по изменённым моделям (проверить глазами) |
 | `uv run docs-assistant fetch [--only K1500000414] [--force]` | Скачать документы (без `--force` существующие файлы не перекачиваются) |
 | `uv run docs-assistant register [--only ...]` | Создать запись или новую версию, если изменился текст |
+| `uv run docs-assistant index [--only ...] [--force]` | Регистрация + индексация новых, изменённых и упавших документов (чанки, эмбеддинги e5, tsvector). Без изменений — ничего не делает |
 | `uv run python scripts/inspect_chunks.py [--only ...] [--out chunks.txt]` | Статистика чанков по корпусу и 20 случайных чанков (БД не нужна) |
+| `uv run python scripts/check_search.py [-q "вопрос"] [--out search.txt]` | Топ-5 векторного и BM25-поиска на контрольных вопросах, время, `EXPLAIN ANALYZE` |
 | `uv run docs-assistant api --reload` | API с автоперезагрузкой |
 | `uv run pytest` | Быстрые тесты без инфраструктуры |
 | `uv run pytest -m integration` | Интеграционные тесты (нужен `docker compose up`) |
 | `uv run ruff check .` / `uv run ruff format .` | Проверка / автоисправление стиля |
-| `uv sync --extra ml` | sentence-transformers и torch (с этапа 3) |
+| `uv sync --extra ml` | sentence-transformers и torch (нужны для `index` и поиска) |
 
 ## Корпус
 
@@ -61,17 +64,17 @@ curl.exe localhost:8000/health/ready
 ```
 src/docs_assistant/
 ├── config.py        # настройки из .env
-├── cli.py           # docs-assistant api | fetch | register
+├── cli.py           # docs-assistant api | fetch | register | index
 ├── models.py        # ORM-модели SQLAlchemy
 ├── infra/db.py      # async-движок и сессии
 ├── api/             # FastAPI: /health, /health/ready; дальше /documents, /ask
-├── ingestion/       # этапы 1–2: sources, fetch_adilet, registry, parsers/html_adilet, chunking
-├── retrieval/       # этапы 3, 5: вектор, BM25, RRF, rerank
+├── ingestion/       # этапы 1–3: sources, fetch_adilet, registry, parsers/html_adilet, chunking, embedder, indexer
+├── retrieval/       # этап 3: vector, bm25; этап 5: RRF, rerank
 ├── generation/      # этап 4: промпты, LLM-клиент, цитаты
 └── infra/           # БД, очередь, кэш, трейсинг
 alembic/             # миграции схемы БД
 data/sources.yaml    # список документов корпуса
-scripts/             # inspect_chunks.py — ручная проверка чанкинга
+scripts/             # inspect_chunks.py, check_search.py — ручные проверки
 evals/               # этап 5: тестовые вопросы и отчёты
 docs/decisions.md    # журнал архитектурных решений
 ```

@@ -3,6 +3,7 @@
 import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -35,8 +36,24 @@ class Settings(BaseSettings):
     anthropic_api_key: SecretStr = SecretStr("")
     llm_primary_model: str = "claude-sonnet-5-5"
     llm_fallback_model: str = "claude-haiku-5-5"
-    llm_timeout_s: float = 30.0
+    # Ответ по 5 фрагментам у Sonnet обычно 5–15 с; 60 с — с запасом на думающую модель
+    llm_timeout_s: float = 60.0
     llm_max_retries: int = 3
+    # Глубина рассуждения модели. Ответ по готовым фрагментам — не сложная задача:
+    # low быстрее и дешевле. Поднимать, только если evals (этап 5) покажут выигрыш.
+    llm_effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
+    # Потолок длины ответа. Платим за фактически сгенерированные токены, а не за лимит,
+    # поэтому лимит не занижаем: обрезанный посреди фразы ответ хуже лишних центов.
+    llm_max_tokens: int = 16000
+    # Цены USD за 1 млн токенов: (вход, выход, чтение из кэша). Сверять с
+    # https://platform.claude.com/docs/en/about-claude/pricing. Запись в кэш = 1,25 × вход.
+    llm_prices_usd_per_mtok: dict[str, tuple[float, float, float]] = {
+        "claude-sonnet-5-5": (2.00, 10.00, 0.10),
+        "claude-haiku-5-5": (0.10, 0.50, 0.01),
+        "claude-opus-5-5": (4.00, 20.00, 0.20),
+    }
+    # Вопрос длиннее — 422: это защита от «вставь сюда весь договор» и от раздувания промпта
+    ask_max_question_chars: int = 1000
 
     # Эмбеддинги (локально, sentence-transformers)
     embedding_model: str = "intfloat/multilingual-e5-large"

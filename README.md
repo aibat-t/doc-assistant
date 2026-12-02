@@ -2,7 +2,7 @@
 
 Ассистент, который отвечает на вопросы по законодательству Республики Казахстан со ссылками на конкретные статьи. Поиск гибридный (pgvector + BM25 + reranker), качество подтверждено цифрами evals. Асинхронная индексация через RabbitMQ и стриминг ответа — следующий уровень после MVP.
 
-> Статус: MVP, этапы 0–3 готовы: парсинг и чанкинг корпуса (38 документов → 6 431 статья → 10 826 чанков), индексация в pgvector и поиск (векторный + полнотекстовый). Пока проиндексирован только Трудовой кодекс (ru + kk, 644 чанка). Дальше этап 4 — `/ask` с цитатами. Метрики качества появятся после этапа 5. План — [docs/PLAN.md](docs/PLAN.md).
+> Статус: MVP, этапы 0–3 готовы: парсинг и чанкинг корпуса (38 документов → 6 431 статья → 10 826 чанков), индексация в pgvector и поиск (векторный + полнотекстовый). Пока проиндексирован только Трудовой кодекс (ru + kk, 644 чанка). Этап 4 — `/ask` с цитатами: код готов, ручная проверка на настоящей LLM впереди. Метрики качества появятся после этапа 5. План — [docs/PLAN.md](docs/PLAN.md).
 
 ## Быстрый старт
 
@@ -26,6 +26,13 @@ curl.exe localhost:8000/health/ready
 # {"status":"ok","checks":{"postgres":"ok","rabbitmq":"ok","redis":"ok"}}
 ```
 
+Вопрос:
+
+```powershell
+curl.exe -X POST localhost:8000/ask -H "Content-Type: application/json" -d '{\"question\": \"Сколько дней ежегодного отпуска?\"}'
+# {"answer": "... 24 календарных дня [1].", "citations": [{"n": 1, "title": "Трудовой кодекс ...", "article": "Статья 88. ...", "url": "...", "snippet": "..."}], "model": "claude-sonnet-5-5", "usage": {...}, "cost_usd": ..., "latency_ms": ...}
+```
+
 Документация API: http://localhost:8000/docs · RabbitMQ: http://localhost:15672 (rag / rag)
 
 ## Команды
@@ -38,6 +45,8 @@ curl.exe localhost:8000/health/ready
 | `uv run docs-assistant fetch [--only K1500000414] [--force]` | Скачать документы (без `--force` существующие файлы не перекачиваются) |
 | `uv run docs-assistant register [--only ...]` | Создать запись или новую версию, если изменился текст |
 | `uv run docs-assistant index [--only ...] [--force]` | Регистрация + индексация новых, изменённых и упавших документов (чанки, эмбеддинги e5, tsvector). Без изменений — ничего не делает |
+| `uv run docs-assistant ask "вопрос"` | Ответ со ссылками на статьи, цитаты, токены, стоимость, время (нужен `ANTHROPIC_API_KEY`) |
+| `uv run python scripts/check_ask.py [--out ask.txt]` | 10 контрольных вопросов + вопрос вне корпуса через `/ask`-пайплайн |
 | `uv run python scripts/inspect_chunks.py [--only ...] [--out chunks.txt]` | Статистика чанков по корпусу и 20 случайных чанков (БД не нужна) |
 | `uv run python scripts/check_search.py [-q "вопрос"] [--out search.txt]` | Топ-5 векторного и BM25-поиска на контрольных вопросах, время, `EXPLAIN ANALYZE` |
 | `uv run docs-assistant api --reload` | API с автоперезагрузкой |
@@ -64,17 +73,17 @@ curl.exe localhost:8000/health/ready
 ```
 src/docs_assistant/
 ├── config.py        # настройки из .env
-├── cli.py           # docs-assistant api | fetch | register | index
+├── cli.py           # docs-assistant api | fetch | register | index | ask
 ├── models.py        # ORM-модели SQLAlchemy
 ├── infra/db.py      # async-движок и сессии
-├── api/             # FastAPI: /health, /health/ready; дальше /documents, /ask
+├── api/             # FastAPI: /health, /health/ready, POST /ask
 ├── ingestion/       # этапы 1–3: sources, fetch_adilet, registry, parsers/html_adilet, chunking, embedder, indexer
 ├── retrieval/       # этап 3: vector, bm25; этап 5: RRF, rerank
-├── generation/      # этап 4: промпты, LLM-клиент, цитаты
+├── generation/      # этап 4: llm_client, prompts/answer, citations, ask (пайплайн)
 └── infra/           # БД, очередь, кэш, трейсинг
 alembic/             # миграции схемы БД
 data/sources.yaml    # список документов корпуса
-scripts/             # inspect_chunks.py, check_search.py — ручные проверки
+scripts/             # inspect_chunks.py, check_search.py, check_ask.py — ручные проверки
 evals/               # этап 5: тестовые вопросы и отчёты
 docs/decisions.md    # журнал архитектурных решений
 ```

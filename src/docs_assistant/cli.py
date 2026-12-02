@@ -1,4 +1,4 @@
-"""Командная строка проекта: docs-assistant api | fetch | register | index."""
+"""Командная строка проекта: docs-assistant api | fetch | register | index | ask."""
 
 import argparse
 import asyncio
@@ -86,6 +86,41 @@ async def _index(sources_path: Path, only: list[str] | None, force: bool) -> int
     return 1 if report.failed or report.registered["failed"] else 0
 
 
+async def _ask(question: str) -> int:
+    from docs_assistant.api.ask import get_ask_service
+    from docs_assistant.infra.db import get_engine
+
+    settings = get_settings()
+    if len(question) > settings.ask_max_question_chars:
+        print(f"вопрос длиннее {settings.ask_max_question_chars} символов", file=sys.stderr)
+        return 2
+    import anthropic
+
+    from docs_assistant.generation.llm_client import LLMConfigError
+
+    try:
+        result = await get_ask_service().ask(question)
+    except LLMConfigError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except anthropic.APIError as exc:
+        print(f"ошибка LLM API: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        await get_engine().dispose()
+    print(result.answer)
+    if result.citations:
+        print("\nИсточники:")
+        for c in result.citations:
+            print(f"  [{c.n}] {c.title} — {c.article or 'без статьи'}\n      {c.url}")
+    u = result.usage
+    print(
+        f"\n{result.model} · вход {u.input_tokens} / выход {u.output_tokens} токенов · "
+        f"${result.cost_usd:.4f} · {result.latency_ms} мс"
+    )
+    return 0
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     # httpx на уровне INFO логирует каждый запрос — дублирует наш прогресс
@@ -113,6 +148,9 @@ def main() -> None:
         if name == "index":
             cmd.add_argument("--force", action="store_true", help="переиндексировать всё")
 
+    ask_cmd = sub.add_parser("ask", help="задать вопрос (поиск + LLM), ответ со ссылками")
+    ask_cmd.add_argument("question")
+
     args = parser.parse_args()
     if args.command == "api":
         import uvicorn
@@ -124,6 +162,10 @@ def main() -> None:
         sys.exit(asyncio.run(_fetch(args.sources, args.only, args.force)))
     elif args.command == "register":
         sys.exit(asyncio.run(_register(args.sources, args.only)))
+    elif args.command == "ask":
+        # Консоль Windows по умолчанию не в UTF-8: казахские буквы превратились бы в «?»
+        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+        sys.exit(asyncio.run(_ask(args.question)))
     elif args.command == "index":
         sys.exit(asyncio.run(_index(args.sources, args.only, args.force)))
 
